@@ -2,7 +2,7 @@
 
 An intelligent, client-side 3D flight trajectory planning system engineered to automate emergency medical and relief supply routing across challenging Indian terrains during monsoon crises and industrial disasters.
 
-Live Demo: [View Live Flight Dashboard](https://<YOUR-GITHUB-USERNAME>.github.io/<YOUR-REPO-NAME>/)
+Live Demo: [View Live Flight Dashboard](https://shobhit3244.github.io/autonomous-vtol-routing/)
 
 ---
 
