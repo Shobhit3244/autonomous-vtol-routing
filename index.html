@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bhu-Rakshak Lite | VTOL Pathing Engine</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; overflow: hidden; margin: 0; padding: 0; }
+        #canvas-container { position: relative; width: 100%; height: 100%; }
+        canvas { display: block; width: 100%; height: 100%; }
+        
+        /* Glassmorphism for the control panel */
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.85);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border-right: 1px solid rgba(255, 255, 255, 0.05);
+            box-shadow: 10px 0 30px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Custom scrollbar for textarea */
+        textarea::-webkit-scrollbar { width: 6px; }
+        textarea::-webkit-scrollbar-track { background: transparent; }
+        textarea::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+        textarea::-webkit-scrollbar-thumb:hover { background: #475569; }
+    </style>
+</head>
+<body class="flex h-screen w-screen font-sans">
+    
+    <!-- Left Control Panel -->
+    <div class="w-80 h-full p-6 flex flex-col gap-8 z-10 glass-panel flex-shrink-0">
+        <div>
+            <h1 class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500 tracking-wider">
+                BHU-RAKSHAK
+            </h1>
+            <p class="text-xs text-slate-400 uppercase tracking-widest mt-1">Lite Edition</p>
+        </div>
+        
+        <!-- Controls -->
+        <div class="space-y-6">
+            <div class="space-y-2">
+                <label class="text-xs text-slate-400 uppercase tracking-widest font-bold">Destination</label>
+                <select id="destination" class="w-full bg-slate-800/80 border border-slate-700 text-white rounded-md p-2.5 focus:border-cyan-500 outline-none transition-colors text-sm">
+                    <option value="Bhilai">Bhilai Command</option>
+                    <option value="Bastar">Bastar Outpost</option>
+                    <option value="Raipur">Raipur HQ</option>
+                </select>
+            </div>
+
+            <div class="space-y-2">
+                <div class="flex justify-between">
+                    <label class="text-xs text-slate-400 uppercase tracking-widest font-bold">IMD Wind Speed</label>
+                    <span id="windVal" class="text-cyan-400 text-xs font-mono font-bold">45 km/h</span>
+                </div>
+                <input type="range" id="windSpeed" min="0" max="150" value="45" class="w-full accent-cyan-500 h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer">
+            </div>
+            
+            <div class="space-y-2">
+                <div class="flex justify-between">
+                    <label class="text-xs text-slate-400 uppercase tracking-widest font-bold">ISRO Terrain Height</label>
+                    <span id="terrainVal" class="text-emerald-400 text-xs font-mono font-bold">120 m</span>
+                </div>
+                <input type="range" id="terrainHeight" min="0" max="500" value="120" class="w-full accent-emerald-500 h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer">
+            </div>
+        </div>
+
+        <!-- Telemetry Log -->
+        <div class="flex-grow flex flex-col space-y-2 pb-2">
+            <label class="text-xs text-slate-400 uppercase tracking-widest font-bold flex items-center gap-2">
+                <div class="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
+                Live Telemetry
+            </label>
+            <textarea id="telemetry" class="w-full flex-grow bg-slate-900/80 border border-slate-700/50 rounded-md p-3 text-xs font-mono text-emerald-400/90 outline-none resize-none" readonly></textarea>
+        </div>
+    </div>
+
+    <!-- Right Visualization Engine -->
+    <div class="flex-grow relative h-full bg-slate-950 overflow-hidden" id="canvas-container">
+        <!-- Scanline Overlay Effect -->
+        <div class="absolute inset-0 pointer-events-none" style="background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.1) 2px, rgba(0,0,0,0.1) 4px);"></div>
+        
+        <canvas id="vizCanvas"></canvas>
+        
+        <!-- HUD Elements -->
+        <div class="absolute top-6 left-6 pointer-events-none">
+            <div class="text-xs font-mono text-cyan-500/70">X-Y GRID MAPPING</div>
+            <div class="text-xs font-mono text-slate-500 mt-1" id="hud-coords">AWAITING SYNC...</div>
+        </div>
+        <div class="absolute bottom-6 right-6 text-xs font-mono text-slate-500 text-right pointer-events-none">
+            <div>SYSTEM: ONLINE</div>
+            <div>RENDER: HTML5 CANVAS</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('vizCanvas');
+        const ctx = canvas.getContext('2d');
+        const container = document.getElementById('canvas-container');
+
+        const windSlider = document.getElementById('windSpeed');
+        const terrainSlider = document.getElementById('terrainHeight');
+        const windVal = document.getElementById('windVal');
+        const terrainVal = document.getElementById('terrainVal');
+        const telemetry = document.getElementById('telemetry');
+        const destSelect = document.getElementById('destination');
+        const hudCoords = document.getElementById('hud-coords');
+
+        let width, height;
+        let startNode, endNode, hazard;
+        let time = 0;
+
+        function resize() {
+            width = container.clientWidth;
+            height = container.clientHeight;
+            canvas.width = width;
+            canvas.height = height;
+            
+            // Set initial positions based on dimensions
+            startNode = { x: width * 0.1, y: height * 0.85 };
+            endNode = { x: width * 0.85, y: height * 0.15 };
+            hazard = { x: width * 0.5, y: height * 0.5 };
+        }
+
+        window.addEventListener('resize', resize);
+        
+        function updateTelemetry(pathData, hazardRadius, dronePos) {
+            const wind = parseInt(windSlider.value);
+            const data = {
+                timestamp: new Date().toISOString(),
+                destination: destSelect.value,
+                status: pathData.type === 'curve' ? 'AVOIDING_HAZARD' : 'DIRECT_TRAJECTORY',
+                drone_position: {
+                    x: Math.round(dronePos.x),
+                    y: Math.round(dronePos.y)
+                },
+                environment: {
+                    wind_speed_kmh: wind,
+                    hazard_radius_m: Math.round(hazardRadius),
+                    terrain_altitude_m: parseInt(terrainSlider.value)
+                },
+                metrics: {
+                    hazard_proximity: pathData.type === 'curve' ? 'WARNING' : 'SAFE',
+                    clearance_margin: pathData.type === 'curve' ? 40 : 'N/A'
+                }
+            };
+            
+            // Smoothly update textarea
+            if (Math.floor(time * 100) % 15 === 0) {
+                telemetry.value = JSON.stringify(data, null, 2);
+                hudCoords.textContent = `POS: [${Math.round(dronePos.x)}, ${Math.round(dronePos.y)}] | ALT: ${terrainSlider.value}m`;
+            }
+        }
+
+        function calculatePath(A, B, C, R) {
+            // Vector from A to B
+            let dx = B.x - A.x;
+            let dy = B.y - A.y;
+            let len = Math.hypot(dx, dy);
+            
+            // Distance from point C to line segment AB
+            let cross = Math.abs(dx * (C.y - A.y) - dy * (C.x - A.x));
+            let distToLine = cross / len;
+            
+            // Check if projection of C is on the segment AB
+            let dotA = ((C.x - A.x) * dx + (C.y - A.y) * dy);
+            let dotB = ((C.x - B.x) * -dx + (C.y - B.y) * -dy);
+            
+            // If the straight line cuts through the circle (plus some safety padding)
+            if (distToLine < R + 30 && dotA > 0 && dotB > 0) {
+                let midX = (A.x + B.x) / 2;
+                let midY = (A.y + B.y) / 2;
+                
+                // Normal push direction from center of hazard
+                let pushDirX = midX - C.x;
+                let pushDirY = midY - C.y;
+                let pushLen = Math.hypot(pushDirX, pushDirY);
+                
+                // Edge case: if line goes perfectly through center
+                if (pushLen < 0.1) {
+                    pushDirX = -dy;
+                    pushDirY = dx;
+                    pushLen = len;
+                }
+                
+                // Target midpoint for our curved path to clear the hazard
+                let targetX = C.x + (pushDirX / pushLen) * (R + 60);
+                let targetY = C.y + (pushDirY / pushLen) * (R + 60);
+                
+                // Calculate Quadratic Bezier Control Point
+                // We want the curve at t=0.5 to exactly hit the target point
+                let ctrlX = 2 * targetX - 0.5 * (A.x + B.x);
+                let ctrlY = 2 * targetY - 0.5 * (A.y + B.y);
+                
+                return { type: 'curve', ctrl: {x: ctrlX, y: ctrlY} };
+            }
+            
+            return { type: 'line' };
+        }
+
+        function drawGrid() {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+            ctx.lineWidth = 1;
+            const size = 50;
+            
+            // Scroll grid slowly for motion effect
+            const offset = (time * 15) % size;
+            
+            ctx.beginPath();
+            for(let x = offset; x < width; x += size) { ctx.moveTo(x, 0); ctx.lineTo(x, height); }
+            for(let y = offset; y < height; y += size) { ctx.moveTo(0, y); ctx.lineTo(width, y); }
+            ctx.stroke();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.016; // ~60fps step
+
+            // Clear canvas
+            ctx.fillStyle = '#020617'; 
+            ctx.fillRect(0, 0, width, height);
+            
+            drawGrid();
+
+            // Dynamic hazard radius based on wind speed slider
+            const wind = parseInt(windSlider.value);
+            const hazardRadius = 40 + (wind * 1.5); 
+            
+            // Update UI labels
+            windVal.textContent = wind + ' km/h';
+            terrainVal.textContent = terrainSlider.value + ' m';
+            
+            // Simulate slight drift of the hazard
+            const animHazard = {
+                x: hazard.x + Math.sin(time * 0.4) * 40,
+                y: hazard.y + Math.cos(time * 0.3) * 30
+            };
+
+            // ---- Draw Hazard Zone ----
+            // Inner core
+            ctx.beginPath();
+            ctx.arc(animHazard.x, animHazard.y, hazardRadius * 0.4, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.2)'; 
+            ctx.fill();
+            
+            // Outer radius
+            ctx.beginPath();
+            ctx.arc(animHazard.x, animHazard.y, hazardRadius, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.05)';
+            ctx.fill();
+            
+            // Dashed border
+            ctx.strokeStyle = 'rgba(239, 68, 68, 0.6)';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([8, 8]);
+            ctx.stroke();
+            
+            // Radar pulse effect
+            ctx.setLineDash([]);
+            const pulse = (time * 2) % 1;
+            ctx.beginPath();
+            ctx.arc(animHazard.x, animHazard.y, hazardRadius + (pulse * 40), 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(239, 68, 68, ${0.4 * (1 - pulse)})`;
+            ctx.stroke();
+
+            // ---- Path Calculation ----
+            const path = calculatePath(startNode, endNode, animHazard, hazardRadius);
+            
+            // Draw Trajectory Line
+            ctx.beginPath();
+            ctx.moveTo(startNode.x, startNode.y);
+            if (path.type === 'curve') {
+                ctx.quadraticCurveTo(path.ctrl.x, path.ctrl.y, endNode.x, endNode.y);
+            } else {
+                ctx.lineTo(endNode.x, endNode.y);
+            }
+            // Glow effect
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = path.type === 'curve' ? '#f59e0b' : '#0ea5e9';
+            ctx.strokeStyle = path.type === 'curve' ? '#f59e0b' : '#0ea5e9'; 
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            ctx.shadowBlur = 0; // reset
+            
+            // ---- Drone Animation ----
+            // Ping-pong motion between 0 and 1
+            const t = (Math.sin(time * 1.5) + 1) / 2; 
+            let droneX, droneY;
+            
+            if (path.type === 'curve') {
+                const mt = 1 - t;
+                droneX = mt*mt*startNode.x + 2*mt*t*path.ctrl.x + t*t*endNode.x;
+                droneY = mt*mt*startNode.y + 2*mt*t*path.ctrl.y + t*t*endNode.y;
+            } else {
+                droneX = startNode.x + (endNode.x - startNode.x) * t;
+                droneY = startNode.y + (endNode.y - startNode.y) * t;
+            }
+
+            // Draw drone blip
+            ctx.beginPath();
+            ctx.arc(droneX, droneY, 6, 0, Math.PI*2);
+            ctx.fillStyle = '#fff';
+            ctx.shadowColor = '#fff';
+            ctx.shadowBlur = 12;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            // ---- Draw Nodes ----
+            const drawNode = (node, color, label, icon) => {
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, 8, 0, Math.PI*2);
+                ctx.fillStyle = color;
+                ctx.fill();
+                
+                // Outer ring
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, 14, 0, Math.PI*2);
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+
+                ctx.fillStyle = '#fff';
+                ctx.font = '11px monospace';
+                ctx.fillText(`[${icon}] ${label}`, node.x + 20, node.y + 4);
+            };
+
+            drawNode(startNode, '#3b82f6', 'HOME BASE', 'H');
+            drawNode(endNode, '#10b981', destSelect.value.toUpperCase(), 'T');
+
+            // Update Telemetry Log
+            updateTelemetry(path, hazardRadius, {x: droneX, y: droneY});
+        }
+
+        // Initialize and start loop
+        resize();
+        animate();
+
+        // Change target position slightly when destination changes to show dynamism
+        destSelect.addEventListener('change', () => {
+            endNode = { 
+                x: width * 0.85, 
+                y: height * 0.15 + (Math.random() * 150 - 75) 
+            };
+        });
+    </script>
+</body>
+</html>
